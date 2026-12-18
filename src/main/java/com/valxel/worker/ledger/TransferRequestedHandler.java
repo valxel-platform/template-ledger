@@ -21,7 +21,9 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * valxel.ledger.transfer.requested.v1: {id, book, requested_by, entries: [{account, side, amount}],
- * reverses}. Amounts are whole minor units (cents), as integers. Every transfer ends as one row in
+ * reverses, memo, draft}. {@code memo} is what it's for, in the requester's words; {@code draft} the id of
+ * what proposed it (an agent's draft the person confirmed, a form). Both are kept with the transfer and
+ * shown in statements, never in logs or the audit trail (the draft's id is audited). Amounts are whole minor units (cents), as integers. Every transfer ends as one row in
  * ledger_transfers, posted or rejected with a reason; a posted one adds its entries and moves the
  * balances, in the same transaction as the event's record (so once, and never half).
  *
@@ -39,6 +41,7 @@ public class TransferRequestedHandler implements EventHandler {
 
     public static final String TYPE = "valxel.ledger.transfer.requested.v1";
     static final int MAX_ENTRIES = 100;
+    static final int MAX_MEMO = 500;
 
     private final JdbcClient jdbc;
     private final Flags flags;
@@ -69,6 +72,8 @@ public class TransferRequestedHandler implements EventHandler {
         String requestedBy = event.dataText("requested_by");
         List<Posting.Entry> entries = entries(event.data().path("entries"));
         String reverses = event.data().path("reverses").isString() ? AccountOpenedHandler.id(event, "reverses") : null;
+        String memo = AccountOpenedHandler.text(event, "memo", MAX_MEMO);
+        String draft = event.data().path("draft").isString() ? AccountOpenedHandler.id(event, "draft") : null;
         if (jdbc.sql("select 1 from ledger_transfers where id = :id").param("id", id).query(Integer.class).optional().isPresent()) {
             return; // already decided: the same transfer requested again
         }
@@ -77,11 +82,13 @@ public class TransferRequestedHandler implements EventHandler {
                 ? post(book, entries, reverses)
                 : new Posting.Result("flag_off", Map.of());
         jdbc.sql("""
-                        insert into ledger_transfers (id, book, status, reason, reverses, requested_by, source_partition, source_offset)
-                        values (:id, :book, :status, :reason, :reverses, :requestedBy, :partition, :offset)""")
+                        insert into ledger_transfers (id, book, status, reason, reverses, requested_by, memo, draft,
+                            source_partition, source_offset)
+                        values (:id, :book, :status, :reason, :reverses, :requestedBy, :memo, :draft, :partition, :offset)""")
                 .param("id", id).param("book", book)
                 .param("status", result.posted() ? "posted" : "rejected").param("reason", result.rejected())
                 .param("reverses", result.posted() ? reverses : null).param("requestedBy", requestedBy)
+                .param("memo", memo).param("draft", draft)
                 .param("partition", at.partition()).param("offset", at.offset())
                 .update();
         if (result.posted()) {
@@ -95,7 +102,9 @@ public class TransferRequestedHandler implements EventHandler {
                     .sql("update ledger_accounts set balance = :b where id = :id").param("b", balance).param("id", account).update());
         }
         auditor.record("ledger.transfer.post", self, "transfer", List.of(id), result.posted() ? "success" : "denied",
-                result.posted() ? "" : result.rejected(), requestedBy, Map.of("book", book, "entries", entries.size()));
+                result.posted() ? "" : result.rejected(), requestedBy, draft == null
+                        ? Map.of("book", book, "entries", entries.size())
+                        : Map.of("book", book, "entries", entries.size(), "draft", draft));
         if (result.posted()) {
             ProductEvents.record("transfer_posted", Map.of());
         } else {

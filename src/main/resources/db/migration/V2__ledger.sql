@@ -9,9 +9,12 @@ create table ledger_accounts (
     normal         text        not null check (normal in ('DEBIT', 'CREDIT')),
     allow_negative boolean     not null,
     balance        bigint      not null default 0,
+    name           text,                       -- what people call it ("Ops wallet"), for display
+    aliases        text[]      not null default '{}', -- other names, lowercase ("ops", "operating account")
     opened_at      timestamptz not null default now()
 );
 create index ledger_accounts_book on ledger_accounts (book);
+create index ledger_accounts_aliases on ledger_accounts using gin (aliases);
 
 -- Every requested transfer, posted or rejected (with why): the requester reads its outcome here.
 create table ledger_transfers (
@@ -21,6 +24,8 @@ create table ledger_transfers (
     reason           text,
     reverses         text        unique references ledger_transfers (id),
     requested_by     text        not null,
+    memo             text,                    -- what it's for, in the requester's words
+    draft            text,                    -- the draft (an agent's, a form's) that proposed it
     source_partition integer     not null,
     source_offset    bigint      not null,
     decided_at       timestamptz not null default now(),
@@ -51,12 +56,13 @@ create trigger ledger_entries_append_only before update or delete on ledger_entr
 -- What services read (with a read-only login): balances in each account's normal direction, and
 -- each account's statement.
 create view ledger_balances as
-select id as account_id, book, currency, normal, balance,
+select id as account_id, book, currency, normal, name, aliases, balance,
        case when normal = 'DEBIT' then balance else -balance end as available
 from ledger_accounts;
 
 create view ledger_statement as
-select e.account_id, t.id as transfer_id, e.seq, e.side, e.amount, t.reverses, t.decided_at as posted_at
+select e.account_id, t.id as transfer_id, e.seq, e.side, e.amount, t.memo, t.draft, t.requested_by, t.reverses,
+       t.decided_at as posted_at
 from ledger_entries e join ledger_transfers t on t.id = e.transfer_id;
 
 -- Rows here mean an account's balance disagrees with its entries: it should always be empty.
