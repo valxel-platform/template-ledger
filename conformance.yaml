@@ -1,0 +1,46 @@
+# The template conformance suite (.github/scripts/conformance.py, managed by the platform): the built
+# image does what every ledger repo must. It starts against its own database and Kafka; an
+# account is opened, then a transfer into it is requested: the worker applies both, continuing the
+# trace; it reads the product's posting flag for the requester, audits the transfer and counts it.
+image: "template-ledger:ci"  # the tag CI builds
+command: "./gradlew bootRun"  # conformance.py local: the app as a process
+# It serves no HTTP (no endpoints: nothing calls a worker), so it is up once Spring says so.
+ready_log: "Started Application"
+# No HTTP server, so no /metrics: product events are read from the summary line, printed once a minute.
+events_from: logs
+start_s: 120
+postgres: "postgres:17-alpine"
+kafka: "apache/kafka:4.1.0"
+env:
+  DATABASE_URL: "{postgres_jdbc}"
+  DATABASE_USER: postgres
+  DATABASE_PASSWORD: "{postgres_password}"
+  KAFKA_BOOTSTRAP: "{kafka}"
+  WORKER_TOPICS: conformance.template-service.ledger.v1
+  AUDIT_SINK: log
+  FLAGS_URL: "{ofrep}"
+  PRODUCT: conformance
+  ENVIRONMENT: ci
+  MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT: "{otlp}/v1/traces"
+steps:
+  - produce:
+      topic: conformance.template-service.ledger.v1
+      key: b1
+      value: {specversion: "1.0", id: e-1, source: conformance/payments-api, type: valxel.ledger.account.opened.v1,
+              time: "2026-11-04T12:00:00Z", data: {id: cash, book: b1, currency: USD, normal: debit, allow_negative: true}}
+    wait_s: 1
+  - produce:
+      topic: conformance.template-service.ledger.v1
+      key: b1
+      value: {specversion: "1.0", id: e-2, source: conformance/payments-api, type: valxel.ledger.account.opened.v1,
+              time: "2026-11-04T12:00:01Z", data: {id: wallet, book: b1, currency: USD, normal: credit}}
+    wait_s: 1
+  - produce:
+      topic: conformance.template-service.ledger.v1
+      key: b1
+      value: {specversion: "1.0", id: e-3, source: conformance/payments-api, type: valxel.ledger.transfer.requested.v1,
+              time: "2026-11-04T12:00:02Z", data: {id: t-1, book: b1, requested_by: u-1,
+              entries: [{account: cash, side: debit, amount: 1000}, {account: wallet, side: credit, amount: 1000}]}}
+    wait_s: 65   # past the first summary line
+# The transfer is audited (valxel.audit.v1, ids only) and counted as a product event.
+checks: [audit, tracing, flags, events]

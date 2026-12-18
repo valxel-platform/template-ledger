@@ -1,0 +1,123 @@
+spring:
+  application:
+    name: template-ledger
+  threads:
+    virtual:
+      enabled: true
+  # The read model this worker keeps. Migrations in src/main/resources/db/migration run at start.
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/worker}
+    username: ${DATABASE_USER:worker}
+    password: ${DATABASE_PASSWORD:}       # from a secret; no default
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
+    consumer:
+      group-id: ${KAFKA_GROUP:template-ledger}   # one group per worker; every replica shares it
+      auto-offset-reset: earliest                       # a new worker starts from the beginning
+      isolation-level: read-committed
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      properties:
+        max.poll.interval.ms: 300000
+    # Only for parking records on the dead-letter topic.
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+    listener:
+      # Offsets are committed once per poll, after every record in it is applied, not once per
+      # record: far fewer broker round trips. After a crash a few applied records come again; the
+      # applied_events table makes them duplicates, which are skipped.
+      ack-mode: batch
+      concurrency: ${WORKER_CONCURRENCY:1}   # up to the topic's partition count, per replica
+      observation-enabled: true       # continue the producer's trace (traceparent header)
+    # properties: { security.protocol: SASL_SSL, sasl.mechanism: SCRAM-SHA-512, sasl.jaas.config: ... }
+
+server:
+  port: ${PORT:8081}                  # actuator only (health, metrics): the management port, as in every template
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  observations:
+    key-values:
+      service: ${spring.application.name}
+  # Traces over OTLP when the data plane's collector is set, e.g.
+  # MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT=http://otel-collector:4318/v1/traces
+  tracing:
+    sampling:
+      probability: 1.0
+  # Each event's handling time (the listener's observation: spring_kafka_listener_seconds, with
+  # error="none" or the exception) in the fixed buckets every template's request latency uses, so
+  # the platform's event-worker dashboard and its latency target read it on every cloud.
+  metrics:
+    distribution:
+      slo:
+        spring.kafka.listener: 5ms,10ms,25ms,50ms,100ms,250ms,500ms,1000ms,2500ms,5000ms,10000ms
+  otlp:
+    metrics:
+      export:
+        enabled: false
+
+logging:
+  structured:
+    format:
+      console: ecs                    # JSON logs; never log event data
+
+# Error reports (com.valxel.worker.observability.ErrorReports). Sentry starts only when SENTRY_DSN
+# is set (no sentry.dsn here, so an unset DSN leaves Sentry off entirely). Unhandled exceptions and
+# ERROR logs become events, grouped into issues; their alerts reach the SDLC tool.
+sentry:
+  environment: ${ENVIRONMENT:local}
+  release: ${SENTRY_RELEASE:}
+  send-default-pii: false
+  # Every report names its component, so the SDLC tool routes its issues to it.
+  tags:
+    component: ${spring.application.name}
+  logging:
+    minimum-event-level: error
+    minimum-breadcrumb-level: error
+
+app:
+  # general | phi | payments. phi and payments workers refuse to start unless Kafka uses TLS
+  # (spring.kafka.security.protocol: SSL or SASL_SSL).
+  data-class: ${DATA_CLASS:general}
+  # Feature flags: the product's Flipt, read over OFREP. Unset, every flag reads as off.
+  flags:
+    url: ${FLAGS_URL:}
+    environment: ${FLAGS_ENVIRONMENT:}   # e.g. production
+    namespace: ${FLAGS_NAMESPACE:}       # e.g. emr
+    token: ${FLAGS_TOKEN:}               # only if the product's Flipt requires one for evaluation
+    cache-seconds: ${FLAGS_CACHE_SECONDS:30}   # each answer is reused this long, per flag and user
+  # Audit trail (com.valxel.worker.audit): kafka in deployed environments, log locally.
+  audit:
+    sink: ${AUDIT_SINK:log}
+    bootstrap: ${AUDIT_KAFKA_BOOTSTRAP:}
+    topic: ${AUDIT_TOPIC:audit.v1}
+    # true: a transfer whose audit record can't be published isn't applied (the event is retried); required for phi and
+    # payments. false (general data only): records are sent without waiting, batched, and a Kafka
+    # outage drops records (logged) instead of holding transfers.
+    required: ${AUDIT_REQUIRED:true}
+    product: ${PRODUCT:}
+    environment: ${ENVIRONMENT:}
+    data-class: ${DATA_CLASS:general}    # general | phi | payments
+    # kafka: { security.protocol: SASL_SSL, sasl.mechanism: SCRAM-SHA-512, sasl.jaas.config: ... }
+    # phi and payments products must set security.protocol to SSL or SASL_SSL, or the service
+    # refuses to start (audit and events alike).
+  worker:
+    topics: ${WORKER_TOPICS:local.template-service.ledger.v1}   # comma-separated
+    dead-letter-suffix: .dlt
+    retries: ${WORKER_RETRIES:4}
+    backoff: 500ms
+    max-backoff: 10s
+    dedup-retention: 7d

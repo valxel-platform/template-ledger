@@ -1,0 +1,12 @@
+# OpenChoreo workload descriptor: how this worker runs and what it may reach. The build turns it
+# into the component's Workload; OpenChoreo creates the network policies from it.
+apiVersion: openchoreo.dev/v1alpha1
+metadata:
+  name: template-ledger
+# No endpoints: nothing calls a worker (VX-17). Health and metrics are on the platform's port only.
+endpoints: []
+dependencies:
+configurations:
+  env:
+    - name: WORKER_TOPICS
+      value: local.template-service.ledger.v1   # <product>.<service>.ledger.v1, keyed by book
