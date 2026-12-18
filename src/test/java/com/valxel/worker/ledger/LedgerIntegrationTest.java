@@ -155,6 +155,33 @@ class LedgerIntegrationTest {
     }
 
     @Test
+    void peopleAndAgentsFindAnAccountByWhatTheyCallIt() {
+        accounts.apply(event(AccountOpenedHandler.TYPE, """
+                {"id":"ops","book":"b1","currency":"USD","normal":"credit","name":"Ops wallet",
+                 "aliases":["Operating account","ops"," OPS "]}"""), new Position("t", 0, ++offset));
+        assertThat(jdbc.sql("select account_id from ledger_balances where :a = any(aliases)")
+                .param("a", "operating account").query(String.class).single()).isEqualTo("ops");
+        // Opening it again renames it; its terms stay.
+        accounts.apply(event(AccountOpenedHandler.TYPE, """
+                {"id":"ops","book":"b9","currency":"EUR","normal":"debit","name":"Operations"}"""), new Position("t", 0, ++offset));
+        Map<String, Object> row = jdbc.sql("select book, currency, name, cardinality(aliases) as n from ledger_balances where account_id = 'ops'")
+                .query().singleRow();
+        assertThat(row).containsEntry("book", "b1").containsEntry("currency", "USD").containsEntry("name", "Operations")
+                .containsEntry("n", 0);
+    }
+
+    @Test
+    void aTransferKeepsWhatItWasForAndWhatProposedIt() {
+        transfer("t-1", move("cash", "wallet", 1000), ",\"memo\":\"March contractors\",\"draft\":\"draft-7\"");
+        transfer("t-2", move("wallet", "cash", 5000), ",\"memo\":\"Too much\""); // rejected: kept with its memo too
+        assertThat(jdbc.sql("select memo, draft, requested_by from ledger_statement where transfer_id = 't-1' and seq = 0")
+                .query().singleRow()).containsEntry("memo", "March contractors").containsEntry("draft", "draft-7")
+                .containsEntry("requested_by", "u-1");
+        assertThat(jdbc.sql("select memo from ledger_transfers where id = 't-2'").query(String.class).single())
+                .isEqualTo("Too much");
+    }
+
+    @Test
     void aBrokenContractGoesToDeadLetters() {
         assertThatThrownBy(() -> transfer("t-1", "[{\"account\":\"cash\",\"side\":\"debit\",\"amount\":10}]", ""))
                 .isInstanceOf(InvalidEventException.class);
@@ -171,6 +198,14 @@ class LedgerIntegrationTest {
         assertThatThrownBy(() -> accounts.apply(event(AccountOpenedHandler.TYPE,
                 "{\"id\":\"x\",\"book\":\"b1\",\"currency\":\"usd\",\"normal\":\"debit\"}"), new Position("t", 0, 1)))
                 .isInstanceOf(InvalidEventException.class);
+        assertThatThrownBy(() -> transfer("t-1", move("cash", "wallet", 1), ",\"memo\":\"" + "x".repeat(501) + "\""))
+                .isInstanceOf(InvalidEventException.class);
+        assertThatThrownBy(() -> transfer("t-1", move("cash", "wallet", 1), ",\"memo\":7")).isInstanceOf(InvalidEventException.class);
+        assertThatThrownBy(() -> transfer("t-1", move("cash", "wallet", 1), ",\"draft\":\"no spaces\""))
+                .isInstanceOf(InvalidEventException.class);
+        assertThatThrownBy(() -> accounts.apply(event(AccountOpenedHandler.TYPE,
+                "{\"id\":\"x\",\"book\":\"b1\",\"currency\":\"USD\",\"normal\":\"debit\",\"aliases\":[1]}"),
+                new Position("t", 0, 1))).isInstanceOf(InvalidEventException.class);
         assertThat(jdbc.sql("select count(*) from ledger_transfers").query(Long.class).single()).isZero();
     }
 }

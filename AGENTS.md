@@ -18,7 +18,7 @@ Run them before you call a change done.
 | --- | --- |
 | What may post: balance, currency and reversal rules | `ledger/Posting.java` (pure, unit-tested in `PostingTest`) |
 | What a request carries and how it's applied | `ledger/TransferRequestedHandler.java`, `ledger/AccountOpenedHandler.java` |
-| The store and the views services read | a new migration in `src/main/resources/db/migration/` (never edit an applied one) |
+| The store and the views services read | a new migration (add view columns at the end: `create or replace` keeps grants) in `src/main/resources/db/migration/` (never edit an applied one) |
 | What the image is checked against | `conformance.yaml` |
 
 ## Conventions

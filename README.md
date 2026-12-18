@@ -6,8 +6,8 @@ request and writes nothing (VX-16); this applies it, in order, and records how i
 
 | Event | Data | What happens |
 | --- | --- | --- |
-| `valxel.ledger.account.opened.v1` | `id`, `book`, `currency` (ISO 4217), `normal` (`debit` or `credit`), `allow_negative` | Opens the account. Its terms never change: opening it again does nothing. |
-| `valxel.ledger.transfer.requested.v1` | `id`, `book`, `requested_by`, `entries` (2 to 100: `account`, `side`, `amount` in whole minor units), `reverses` | Posts the transfer, or records it as rejected with a reason. |
+| `valxel.ledger.account.opened.v1` | `id`, `book`, `currency` (ISO 4217), `normal` (`debit` or `credit`), `allow_negative`, `name`, `aliases` | Opens the account. Its terms never change: opening it again changes only its name and aliases. |
+| `valxel.ledger.transfer.requested.v1` | `id`, `book`, `requested_by`, `entries` (2 to 100: `account`, `side`, `amount` in whole minor units), `reverses`, `memo`, `draft` | Posts the transfer, or records it as rejected with a reason. `memo` (what it's for) and `draft` (what proposed it) stay with it and show in statements. |
 
 **Ordering.** Producers key both events by `book`, so one book's events share a partition and are
 applied one at a time, in order. That ordering is what makes the balance checks right. A busy book is
@@ -39,6 +39,14 @@ reverses. Each transfer can be reversed only once.
 behalf of the requester, with ids only. If the audit trail is down, the event waits and is retried.
 Posting is behind the product's flag `<product>.ledger.posting`: with it off, transfers are rejected
 (`flag_off`). A `payments` product's worker refuses to start without TLS to Kafka.
+
+**With an agent.** A product can let people ask in plain words ("pay the March contractors $500
+from the ops wallet"). The agent (template-agent) reads `ledger_balances` (by `name` or `aliases`)
+and `ledger_statement` through an MCP server with the read-only login. It drafts the transfer, and the
+person confirms. The product then publishes the request with the person as `requested_by`, their
+words as `memo` and the draft's id as `draft`. The model never posts. The rules above decide, and a
+rejection's reason code is what the agent explains back. Names and memos are the product's data:
+they stay in the database, never in logs, spans or the audit trail.
 
 Everything else (idempotent apply, dead letters, flags, product events, tracing, error reports) works
 as in the event-worker template.
